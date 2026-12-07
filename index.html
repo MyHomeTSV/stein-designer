@@ -438,7 +438,7 @@ svg{color-scheme:only light;forced-color-adjust:none}
     <div class="msgs" id="pfMsgs"></div>
     <div id="sentBox" hidden style="background:#161616;color:#fff;border-radius:10px;border-left:8px solid #E3001B;padding:16px 16px 16px 14px;font-size:16px;line-height:1.45">
       <div style="font-size:21px;font-weight:700;line-height:1.25">&#10003; Dein Stein ist abgeschickt</div>
-      <div style="margin-top:8px"><span id="sentTime"></span>Er ist bei uns angekommen. Du musst nichts weiter tun. Wir schicken dir eine Bestätigung per E-Mail.</div>
+      <div style="margin-top:8px"><span id="sentTime"></span>Du musst nichts weiter tun. In ein paar Minuten bekommst du eine Bestätigung per E-Mail. Kommt keine, auch nicht im Spam-Ordner? Dann schreib uns an crowdfunding@tsv-grossenkneten.de.</div>
       <div style="margin-top:8px;color:#d0d0d0;font-size:15px">Du möchtest noch etwas ändern? Geh zurück, ändere deinen Stein und sende ihn neu ab. Es gilt immer die letzte Fassung.</div>
     </div>
     <label class="check card" id="chkWrap" for="chkOk" style="flex-direction:row"><input type="checkbox" id="chkOk"><span>Ich habe Rechtschreibung und Inhalt geprüft. So soll mein Stein graviert werden.</span></label>
@@ -474,8 +474,9 @@ svg{color-scheme:only light;forced-color-adjust:none}
       <h3>Teilnehmer und Rückmeldungen</h3>
       <div class="stats" id="zStats"></div>
       <div id="zDash" style="display:flex;flex-direction:column;gap:10px"></div>
-      <p class="small"><b>So holst du den aktuellen Stand:</b> Tippe auf „Ordner einlesen“ und wähle den Ordner „12_Stein-Designer“. Die Seite liest daraus die Tabelle „Stein-Einladungen“ und alle Einsendungen.</p>
-      <div class="actions"><button class="btn btn-primary" id="btnOrdner" type="button">Ordner einlesen</button><input type="file" id="inOrdner" webkitdirectory multiple hidden>
+      <p class="small" id="zHolen"><b>So holst du den aktuellen Stand:</b> Tippe auf „Ordner einlesen“ und wähle den Ordner „12_Stein-Designer“. Die Seite liest daraus die Tabelle „Stein-Einladungen“ und alle Einsendungen.</p>
+      <p class="small" id="zHolenSP" hidden><b>Der Stand kommt direkt aus SharePoint.</b> Die Seite lädt ihn beim Öffnen. Mit „Aus SharePoint laden“ holst du ihn neu. „Ordner einlesen“ bleibt als Ersatz.</p>
+      <div class="actions"><button class="btn btn-primary" id="btnSP" type="button" hidden>Aus SharePoint laden</button><button class="btn btn-primary" id="btnOrdner" type="button">Ordner einlesen</button><input type="file" id="inOrdner" webkitdirectory multiple hidden>
         <button class="btn btn-sm" id="btnZoho" type="button">Reserve: Liste aus Zoho Forms einlesen</button><input type="file" id="inZoho" accept=".csv,text/csv,text/plain" hidden></div>
       <p class="small" id="zStatus" aria-live="polite"></p>
       <div style="overflow-x:auto"><table class="ztab" id="zTab"></table></div>
@@ -529,7 +530,7 @@ svg{color-scheme:only light;forced-color-adjust:none}
         <h2>Danke! Dein Stein ist abgeschickt.</h2>
         <p>Du kannst deinen Stein bis zur Frist ändern und neu absenden. Es gilt immer die letzte Fassung.</p>
         <p>Dein Stein wird nicht verschickt. Er wird graviert und im Neubau des TSV eingemauert. Dort kannst du ihn später besuchen.</p>
-        <p>Wir schicken dir gleich eine Bestätigung per E-Mail.</p>
+        <p>In ein paar Minuten bekommst du eine Bestätigung per E-Mail. Kommt keine, auch nicht im Spam-Ordner? Dann schreib uns an crowdfunding@tsv-grossenkneten.de.</p>
         <button class="btn" type="button" id="sendDlgPdf">Meinen Stein als PDF speichern</button>
         <p class="small" id="sendDlgPdfStatus" aria-live="polite"></p>
         <button class="btn btn-primary" type="button" id="sendDlgClose">Schließen</button>
@@ -669,6 +670,17 @@ function neuerCode() { const r = crypto.getRandomValues(new Uint8Array(8)); let 
 /* rows: [{stein, name, mail, ...}] -> { zugang (für ZUGANG), liste (mit Codes) } */
 async function erzeugeZugang(rows) {
   const Z = { v: 1, salt: b64uEnc(crypto.getRandomValues(new Uint8Array(16))), it1: 60000, it2: 150000, e: {} }, liste = [];
+  for (const r of rows) {
+    let code, id; do { code = neuerCode(); id = await zugangId(Z, code); } while (Z.e[id]);
+    const key = await zugangKey(Z, code, r.mail), iv = crypto.getRandomValues(new Uint8Array(12));
+    const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, TE.encode(JSON.stringify({ s: r.stein, n: r.name })));
+    Z.e[id] = [b64uEnc(iv), b64uEnc(ct)]; liste.push(Object.assign({}, r, { code: fmtCode(code) }));
+  }
+  return { zugang: Z, liste };
+}
+/* Nachzügler: neue Zeilen an eine bestehende Zugangsliste anhängen. Salt und alle bisherigen Codes bleiben gültig. */
+async function ergaenzeZugang(Zalt, rows) {
+  const Z = JSON.parse(JSON.stringify(Zalt)), liste = []; if (!Z.salt) throw new Error('keine bestehende Zugangsliste');
   for (const r of rows) {
     let code, id; do { code = neuerCode(); id = await zugangId(Z, code); } while (Z.e[id]);
     const key = await zugangKey(Z, code, r.mail), iv = crypto.getRandomValues(new Uint8Array(12));
@@ -1493,6 +1505,17 @@ async function oeffneVorschlagMit(packed) {
   S.design = null; S.sugIdx = -1; if (!S.sentPacked) S.sentPacked = packed;
   goVorschlag(); runSuggestions(false);
 }
+/* Der Link aus der Einladung nennt einen Code (#code=…). Ist in diesem Fenster schon ein ANDERER Stein angemeldet
+   (Käufer mit mehreren Steinen), gilt der Link: abmelden und die Anmeldung mit dem neuen Code zeigen. */
+function linkCode() { const m = /^#code=([A-Za-z0-9-]{8,9})$/.exec(location.hash || ''); return m ? normCode(m[1]) : ''; }
+function andererLinkCode() {
+  const c = linkCode(); if (!c) return false;
+  if (S.code && normCode(S.code) === c) { try { history.replaceState(history.state, '', location.pathname); } catch (e) { } return false; }
+  try { sessionStorage.removeItem('tsv-stein-login'); } catch (e) { }
+  Object.assign(S, { code: null, mail: null, stein: null, name: '', design: null });
+  $('#inMail').value = ''; return true;
+}
+window.addEventListener('hashchange', () => { if (!ZENTRALE && linkCode() && (andererLinkCode() || !S.code)) goLogin(); });
 function doLogout() {
   try { sessionStorage.removeItem('tsv-stein-login'); } catch (e) { }
   Object.assign(S, { code: null, mail: null, stein: null, name: '', design: null });
@@ -2130,6 +2153,65 @@ async function zLadeOrdner(files) {
       `${res.ok} Einsendung${res.ok === 1 ? '' : 'en'} gelesen` + (res.bad + leer ? `, ${res.bad + leer} nicht lesbar` : '') + '.';
   } catch (e) { st.textContent = 'Das Einlesen hat nicht geklappt: ' + ((e && e.message) || e); }
 }
+/* Direkt aus SharePoint lesen: nur in der veröffentlichten Übersicht, über die Verbindung „Microsoft 365“ dessen, der sie öffnet. */
+const SP = { server: 'Microsoft 365', tool: 'read_resource', mcp: null, busy: false,
+  drive: 'file:///b!HCAztAOcZEGB5qztcQFUaGExSK_TXtRBvHrAVbiWtpF3H6pAyvKnQrV5fFXcF4Zk/',
+  ordner: '01CT4SO46AWDXRV5CTUNAIERONK3SBX7XV',
+  tabelle: 'General/16_VeranstaltungenUndProjekte/2026-10 Crowdfunding/12_Stein-Designer/Stein-Einladungen.xlsx' };
+function spText(res) { return ((res && res.content) || []).filter(b => b && b.type === 'text' && typeof b.text === 'string').map(b => b.text).join('\n'); }
+async function spLies(uri, extra) {
+  const inp = Object.assign({ uri }, extra || {}), ruf = () => SP.mcp.callTool(SP.server, SP.tool, inp, { cache: false });
+  try { return spText(await ruf()); }
+  catch (e) {
+    if (!(e && e.retryable)) throw e;
+    await new Promise(r => setTimeout(r, Math.min(8000, e.retryAfterMs || 1200 + Math.random() * 800)));
+    return spText(await ruf());
+  }
+}
+function spTabelle(text) {
+  const rows = String(text).split(/\r?\n/).filter(l => l.indexOf('\t') >= 0).map(l => l.split('\t').map(x => x.trim()));
+  const hi = rows.findIndex(r => r.some(x => x.toLowerCase() === 'stein')); if (hi < 0) return [];
+  const h = rows[hi].map(x => x.toLowerCase()), g = (r, k) => { const i = h.indexOf(k); return i < 0 ? '' : (r[i] || ''); };
+  return rows.slice(hi + 1).filter(r => /^ST-/i.test(g(r, 'stein'))).map(r => ({ stein: g(r, 'stein'), name: g(r, 'name'), mail: g(r, 'mail'), code: g(r, 'code'), gesendet: g(r, 'gesendet'), frist: g(r, 'frist'), eingereicht: g(r, 'eingereicht'), erinnert: g(r, 'erinnert') }));
+}
+function spFehler(e) {
+  const c = e && e.code;
+  return c === 'needs_reauth' ? 'Microsoft 365 muss neu verbunden werden: claude.ai, Einstellungen, Connectors.' :
+    c === 'server_not_connected' || c === 'selection_required' ? 'Die Verbindung „Microsoft 365“ fehlt: claude.ai, Einstellungen, Connectors. Bis dahin geht „Ordner einlesen“.' :
+    c === 'not_in_manifest' || c === 'approval_required' || c === 'consent_required' || c === 'not_granted' ? 'Der Zugriff auf Microsoft 365 ist für diese Seite nicht erlaubt. Tippe noch einmal auf „Aus SharePoint laden“ und erlaube ihn, oder nimm „Ordner einlesen“.' :
+    c === 'blocked_by_policy' ? 'Der Zugriff auf Microsoft 365 ist für dein Konto gesperrt. Nimm „Ordner einlesen“.' :
+    c === 'server_unavailable' || c === 'rate_limited' ? 'SharePoint antwortet gerade nicht. Versuch es in einer Minute noch einmal.' :
+    'Das Laden aus SharePoint hat nicht geklappt' + (e && e.message ? ': ' + e.message : '.') + ' Als Ersatz geht „Ordner einlesen“.';
+}
+async function zLadeSP() {
+  if (!SP.mcp || SP.busy) return; SP.busy = true;
+  const st = $('#zStatus'); st.textContent = 'SharePoint wird gelesen …';
+  try {
+    const T = spTabelle(await spLies(SP.drive + SP.tabelle)), nT = T.length;
+    if (nT) { ZENTRALE.teilnehmer = T; AD.csv = T.map(t => ({ stein: t.stein, name: t.name })); }
+    const uris = [];
+    for (let p = 1; p <= 10; p++) {
+      const txt = await spLies(SP.drive + SP.ordner, p > 1 ? { startPage: p } : null); let n = 0;
+      for (const m of txt.matchAll(/^(ST-[^\r\n]*?\.txt) \(file[^)\r\n]*\) (file:\/\/\/\S+)\s*$/gim)) { uris.push(m[2]); n++; }
+      if (!n || !/startPage/.test(txt)) break;
+    }
+    const subs = []; let leer = 0, fertig = 0, i = 0;
+    const lauf = async () => {
+      while (i < uris.length) {
+        const u = uris[i++], s = zMarker(await spLies(u));
+        if (s && /^z1\./.test(s.design)) subs.push(s); else leer++;
+        st.textContent = `SharePoint wird gelesen … ${++fertig} von ${uris.length} Einsendungen`;
+      }
+    };
+    await Promise.all([lauf(), lauf(), lauf(), lauf()]);
+    ZS.info = {}; AD.submitted.clear();
+    const res = await zUebernehme(subs), jetzt = new Date();
+    st.textContent = `Stand aus SharePoint, ${String(jetzt.getHours()).padStart(2, '0')}:${String(jetzt.getMinutes()).padStart(2, '0')} Uhr. ` +
+      (nT ? `Tabelle: ${nT} Steine. ` : 'Die Tabelle „Stein-Einladungen“ ist leer oder war gerade nicht lesbar. ') +
+      `${res.ok} Einsendung${res.ok === 1 ? '' : 'en'} gelesen` + (res.bad + leer ? `, ${res.bad + leer} nicht lesbar` : '') + '.';
+  } catch (e) { st.textContent = spFehler(e); }
+  SP.busy = false;
+}
 function zMailText(t) {
   return `Betreff: Dein Stein für den Verein – jetzt gestalten\n\nHallo ${t.name},\n\nvielen Dank für deine Unterstützung bei „Zukunft Vereint“! Jetzt kannst du deinen Stein gestalten.\n\nSo geht es:\n1. Öffne den Stein-Designer: ${ZENTRALE.designerUrl}\n2. Melde dich an mit deinem Code ${t.code} und der E-Mail-Adresse, mit der du deinen Stein gekauft hast.\n3. Gestalte deinen Stein und tippe am Ende auf „Absenden“.\n\nDeine Steinnummer: ${t.stein}\n\nBitte gestalte deinen Stein bis zum [Datum]. Ohne Rückmeldung gravieren wir deinen Namen im Standarddesign.\n\nFragen? Antworte einfach auf diese E-Mail.\n\nSportliche Grüße\nTSV 1908 Großenkneten`;
 }
@@ -2423,6 +2505,10 @@ function wire() {
   $('#btnZip').onclick = doZip;
   $('#btnOverview').onclick = doOverview;
   $('#adExit').onclick = () => { S.admin = false; goStart(); };
+  $('#btnSP').onclick = () => zLadeSP();
+  if (ZENTRALE && window.claude && typeof window.claude.use === 'function') window.claude.use('mcp').then(m => {
+    if (!m) return; SP.mcp = m; $('#btnSP').hidden = false; $('#btnOrdner').classList.remove('btn-primary'); $('#zHolen').hidden = true; $('#zHolenSP').hidden = false; zLadeSP();
+  }).catch(() => { });
   $('#btnOrdner').onclick = () => $('#inOrdner').click();
   $('#inOrdner').onchange = e => { const fs = [...e.target.files]; e.target.value = ''; if (fs.length) zLadeOrdner(fs); };
   $('#btnZoho').onclick = () => $('#inZoho').click();
@@ -2499,7 +2585,7 @@ async function ensureLogoSrc() {
     if (!an) { const q = new URLSearchParams(location.search).get('ansicht'); if (q && /^z1\./.test(q.trim())) { an = [null, q.trim()]; try { history.replaceState(null, '', location.pathname); } catch (e) { } } }
     if (ZENTRALE) goAdmin();
     else if (an) { try { await goAnsicht(decodeURIComponent(an[1]), true); } catch (e) { goLogin(); } }
-    else if (ladeLogin()) goStart(); else goLogin();
+    else if (ladeLogin() && !andererLinkCode()) goStart(); else goLogin();
   } catch (e) {
     $('#bootMsg').className = 'err-box'; $('#bootMsg').textContent = 'Der Stein-Designer konnte nicht starten. Prüfe deine Internetverbindung und lade die Seite neu. (' + (e && e.message || e) + ')';
   }
